@@ -35,7 +35,9 @@ step_bundles:
             fi
 
             filename=$(basename "$url")
-            tmp_dir="${TMPDIR:-/tmp}" # TMPDIR is not set on Linux stacks
+            # Per-user directory: TMPDIR (macOS), else XDG_RUNTIME_DIR (Linux login sessions), else the user cache dir.
+            # Not the shared /tmp, where another user could pre-create the directory or plant a "cached" file.
+            tmp_dir="${TMPDIR:-${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}}"
             destination="${tmp_dir%/}/bitrise-downloads/$url_hash/$filename"
 
             if [[ -f "$destination" ]]; then

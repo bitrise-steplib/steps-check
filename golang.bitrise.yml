@@ -50,37 +50,47 @@ step_bundles:
               2.15.0/aarch64-linux) store_path=/nix/store/zq1fwcjarc12ymagrl0gmdnhgdkda8wn-golangci-lint-2.15.0 ;;
             esac
 
+            # 1. Nix (pinned store path), 2. golangci-lint on PATH if it is exactly the pinned version, 3. fail
             golangci_lint=""
-            if [[ -n "$store_path" ]] && command -v nix-store > /dev/null; then
+            if [[ -z "$store_path" ]]; then
+              nix_problem="no Nix store path for golangci-lint ${golangci_lint_version} on ${nix_system}"
+            elif ! command -v nix-store > /dev/null; then
+              nix_problem="Nix is not installed"
+            else
               # The GC root keeps the installed version from being garbage collected
               gc_root="${XDG_CACHE_HOME:-$HOME/.cache}/steps-check/golangci-lint-${golangci_lint_version}"
               mkdir -p "$(dirname "$gc_root")"
-              nix-store --realise "$store_path" --add-root "$gc_root" > /dev/null
-              golangci_lint="${store_path}/bin/golangci-lint"
-            elif command -v golangci-lint > /dev/null; then
-              # Fallback: a golangci-lint that is already installed
-              golangci_lint=$(command -v golangci-lint)
-              if [[ -z "$store_path" ]]; then
-                echo "Warning: no Nix store path for golangci-lint ${golangci_lint_version} on ${nix_system}, using ${golangci_lint}"
+              if nix-store --realise "$store_path" --add-root "$gc_root" > /dev/null; then
+                golangci_lint="${store_path}/bin/golangci-lint"
               else
-                echo "Warning: Nix is not installed, using ${golangci_lint}"
+                nix_problem="failed to fetch ${store_path} with Nix"
               fi
-              if ! "$golangci_lint" version 2>/dev/null | grep -q "version ${golangci_lint_version} "; then
-                echo "Warning: ${golangci_lint} is not version ${golangci_lint_version}, its findings might differ from CI"
-              fi
-            else
-              if [[ -z "$store_path" ]]; then
-                echo "Error: no Nix store path for golangci-lint ${golangci_lint_version} on ${nix_system} and no golangci-lint on PATH."
-                echo "Add the store path to golang.bitrise.yml in steps-check, or install golangci-lint ${golangci_lint_version}."
+            fi
+
+            if [[ -z "$golangci_lint" ]]; then
+              echo "Warning: ${nix_problem}, looking for golangci-lint ${golangci_lint_version} on PATH"
+              # "go install" builds print the version with a "v" prefix
+              version_pattern="version v?${golangci_lint_version//./\\.} "
+              path_lint=$(command -v golangci-lint || true)
+              if [[ -n "$path_lint" ]] && "$path_lint" version 2>/dev/null | grep -Eq "$version_pattern"; then
+                golangci_lint="$path_lint"
               else
-                echo "Error: Nix is not installed and no golangci-lint on PATH."
-                echo "Install Nix (https://nixos.org/download) or golangci-lint ${golangci_lint_version}."
+                if [[ -n "$path_lint" ]]; then
+                  echo "Error: ${path_lint} is not golangci-lint ${golangci_lint_version}: $("$path_lint" version 2>&1 | head -n 1)"
+                else
+                  echo "Error: golangci-lint ${golangci_lint_version} is not on PATH"
+                fi
+                if [[ -z "$store_path" ]]; then
+                  echo "Add the Nix store path of golangci-lint ${golangci_lint_version} to golang.bitrise.yml in steps-check, or install golangci-lint ${golangci_lint_version}."
+                else
+                  echo "Install Nix (https://nixos.org/download), or install golangci-lint ${golangci_lint_version}."
+                fi
+                exit 1
               fi
-              exit 1
             fi
             "$golangci_lint" version
             set -x
-            "$golangci_lint" run --timeout 5m --color always --config $GOLANGCI_LINT_CONFIG_FILE
+            "$golangci_lint" run --timeout 5m --color always --config "$GOLANGCI_LINT_CONFIG_FILE"
   go-test:
     steps:
     - script@1:
