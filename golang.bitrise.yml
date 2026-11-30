@@ -29,40 +29,63 @@ step_bundles:
               exit 1
             fi
 
-            # Install from the GitHub release instead of golangci-lint's install.sh: since v2.14.0 the release checksum
-            # file also lists the archives' SBOM files, and install.sh matches the SBOM checksum instead of the archive's.
-            os=$(uname -s | tr '[:upper:]' '[:lower:]')
-            case "$(uname -m)" in
-              x86_64 | amd64) arch=amd64 ;;
-              arm64 | aarch64) arch=arm64 ;;
-              *) echo "Error: unsupported architecture: $(uname -m)"; exit 1 ;;
+            # golangci-lint is installed from the Nix binary cache by its store path. This skips evaluating nixpkgs
+            # (~2s instead of ~2min on a fresh machine), and the installed version is kept in /nix/store between runs.
+            # To add a new version, run for each system (aarch64-darwin, x86_64-darwin, x86_64-linux, aarch64-linux):
+            #   nix --extra-experimental-features 'nix-command flakes' eval --raw \
+            #     "github:NixOS/nixpkgs/<nixpkgs commit with that version>#legacyPackages.<system>.golangci-lint.outPath"
+            case "$(uname -s)/$(uname -m)" in
+              Darwin/arm64) nix_system=aarch64-darwin ;;
+              Darwin/x86_64) nix_system=x86_64-darwin ;;
+              Linux/x86_64) nix_system=x86_64-linux ;;
+              Linux/aarch64 | Linux/arm64) nix_system=aarch64-linux ;;
+              *) nix_system=unknown ;;
             esac
-            name="golangci-lint-${golangci_lint_version}-${os}-${arch}"
-            release_url="https://github.com/golangci/golangci-lint/releases/download/v${golangci_lint_version}"
-            tmp_dir=$(mktemp -d)
-            curl -sSfL --retry 3 -o "${tmp_dir}/${name}.tar.gz" "${release_url}/${name}.tar.gz"
-            curl -sSfL --retry 3 -o "${tmp_dir}/checksums.txt" "${release_url}/golangci-lint-${golangci_lint_version}-checksums.txt"
-            # Match the archive by its exact file name, so that the SBOM lines are ignored
-            want_checksum=$(awk -v file="${name}.tar.gz" '$2 == file { print $1 }' "${tmp_dir}/checksums.txt")
-            if [[ -z "$want_checksum" ]]; then
-              echo "Error: no checksum found for ${name}.tar.gz"
-              exit 1
+            store_path=""
+            case "${golangci_lint_version}/${nix_system}" in
+              # nixpkgs 9aa1957a97793db1ac0df0b9f6a9d1da286a24f9 (nixos-26.05)
+              2.15.0/aarch64-darwin) store_path=/nix/store/dqhzhqziabr0md9qk3kjqzaairmag7px-golangci-lint-2.15.0 ;;
+              2.15.0/x86_64-darwin) store_path=/nix/store/8cjmhwlsl0141wf0h817gjjxanibwx19-golangci-lint-2.15.0 ;;
+              2.15.0/x86_64-linux) store_path=/nix/store/rzz78acxj18kh66ljy5y2mdijainggm5-golangci-lint-2.15.0 ;;
+              2.15.0/aarch64-linux) store_path=/nix/store/zq1fwcjarc12ymagrl0gmdnhgdkda8wn-golangci-lint-2.15.0 ;;
+            esac
+
+            # Nix's shell init doesn't always reach the PATH of script steps (seen on Linux stacks)
+            if ! command -v nix-store > /dev/null && [[ -f /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]]; then
+              . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
             fi
-            if command -v sha256sum > /dev/null; then
-              got_checksum=$(sha256sum "${tmp_dir}/${name}.tar.gz" | awk '{ print $1 }')
+
+            golangci_lint=""
+            if [[ -n "$store_path" ]] && command -v nix-store > /dev/null; then
+              # The GC root keeps the installed version from being garbage collected
+              gc_root="${XDG_CACHE_HOME:-$HOME/.cache}/steps-check/golangci-lint-${golangci_lint_version}"
+              mkdir -p "$(dirname "$gc_root")"
+              nix-store --realise "$store_path" --add-root "$gc_root" > /dev/null
+              golangci_lint="${store_path}/bin/golangci-lint"
+            elif command -v golangci-lint > /dev/null; then
+              # Fallback: a golangci-lint that is already installed
+              golangci_lint=$(command -v golangci-lint)
+              if [[ -z "$store_path" ]]; then
+                echo "Warning: no Nix store path for golangci-lint ${golangci_lint_version} on ${nix_system}, using ${golangci_lint}"
+              else
+                echo "Warning: Nix is not installed, using ${golangci_lint}"
+              fi
+              if ! "$golangci_lint" version 2>/dev/null | grep -q "version ${golangci_lint_version} "; then
+                echo "Warning: ${golangci_lint} is not version ${golangci_lint_version}, its findings might differ from CI"
+              fi
             else
-              got_checksum=$(shasum -a 256 "${tmp_dir}/${name}.tar.gz" | awk '{ print $1 }')
-            fi
-            if [[ "$got_checksum" != "$want_checksum" ]]; then
-              echo "Error: checksum mismatch for ${name}.tar.gz: got ${got_checksum}, want ${want_checksum}"
+              if [[ -z "$store_path" ]]; then
+                echo "Error: no Nix store path for golangci-lint ${golangci_lint_version} on ${nix_system} and no golangci-lint on PATH."
+                echo "Add the store path to golang.bitrise.yml in steps-check, or install golangci-lint ${golangci_lint_version}."
+              else
+                echo "Error: Nix is not installed and no golangci-lint on PATH."
+                echo "Install Nix (https://nixos.org/download) or golangci-lint ${golangci_lint_version}."
+              fi
               exit 1
             fi
-            tar -xzf "${tmp_dir}/${name}.tar.gz" -C "$tmp_dir"
-            mkdir -p "$(go env GOPATH)/bin"
-            install -m 0755 "${tmp_dir}/${name}/golangci-lint" "$(go env GOPATH)/bin/golangci-lint"
-            golangci-lint version
+            "$golangci_lint" version
             set -x
-            golangci-lint run --timeout 5m --color always --config $GOLANGCI_LINT_CONFIG_FILE
+            "$golangci_lint" run --timeout 5m --color always --config $GOLANGCI_LINT_CONFIG_FILE
   go-test:
     steps:
     - script@1:
