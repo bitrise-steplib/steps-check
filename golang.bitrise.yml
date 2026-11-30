@@ -9,11 +9,6 @@ step_bundles:
     inputs:
     - golangci_lint_version: error-not-set
     steps:
-    - bundle::download-file:
-        title: Download golangci-lint install script
-        inputs:
-        - url: https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh
-        - output_env_var: GOLANGCI_LINT_INSTALL_SCRIPT
     # Work around the limitation that included workflows can't access files from the repo (only bitrise.ymls can be included)
     - bundle::download-file:
         title: Download golangci-lint config file
@@ -34,7 +29,38 @@ step_bundles:
               exit 1
             fi
 
-            sh "$GOLANGCI_LINT_INSTALL_SCRIPT" -b $(go env GOPATH)/bin v$golangci_lint_version
+            # Install from the GitHub release instead of golangci-lint's install.sh: since v2.14.0 the release checksum
+            # file also lists the archives' SBOM files, and install.sh matches the SBOM checksum instead of the archive's.
+            os=$(uname -s | tr '[:upper:]' '[:lower:]')
+            case "$(uname -m)" in
+              x86_64 | amd64) arch=amd64 ;;
+              arm64 | aarch64) arch=arm64 ;;
+              *) echo "Error: unsupported architecture: $(uname -m)"; exit 1 ;;
+            esac
+            name="golangci-lint-${golangci_lint_version}-${os}-${arch}"
+            release_url="https://github.com/golangci/golangci-lint/releases/download/v${golangci_lint_version}"
+            tmp_dir=$(mktemp -d)
+            curl -sSfL --retry 3 -o "${tmp_dir}/${name}.tar.gz" "${release_url}/${name}.tar.gz"
+            curl -sSfL --retry 3 -o "${tmp_dir}/checksums.txt" "${release_url}/golangci-lint-${golangci_lint_version}-checksums.txt"
+            # Match the archive by its exact file name, so that the SBOM lines are ignored
+            want_checksum=$(awk -v file="${name}.tar.gz" '$2 == file { print $1 }' "${tmp_dir}/checksums.txt")
+            if [[ -z "$want_checksum" ]]; then
+              echo "Error: no checksum found for ${name}.tar.gz"
+              exit 1
+            fi
+            if command -v sha256sum > /dev/null; then
+              got_checksum=$(sha256sum "${tmp_dir}/${name}.tar.gz" | awk '{ print $1 }')
+            else
+              got_checksum=$(shasum -a 256 "${tmp_dir}/${name}.tar.gz" | awk '{ print $1 }')
+            fi
+            if [[ "$got_checksum" != "$want_checksum" ]]; then
+              echo "Error: checksum mismatch for ${name}.tar.gz: got ${got_checksum}, want ${want_checksum}"
+              exit 1
+            fi
+            tar -xzf "${tmp_dir}/${name}.tar.gz" -C "$tmp_dir"
+            mkdir -p "$(go env GOPATH)/bin"
+            install -m 0755 "${tmp_dir}/${name}/golangci-lint" "$(go env GOPATH)/bin/golangci-lint"
+            golangci-lint version
             set -x
             golangci-lint run --timeout 5m --color always --config $GOLANGCI_LINT_CONFIG_FILE
   go-test:
