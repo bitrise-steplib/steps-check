@@ -52,5 +52,19 @@ workflows:
     - bundle::yamlfmt: {}
     - bundle::golangci-lint:
         inputs:
-        - golangci_lint_version: 2.11.4
+        - golangci_lint_version: 2.15.0
     - bundle::go-test: {}
+```
+
+#### golangci-lint installation
+
+The `golangci-lint` bundle installs the pinned version from the Nix binary cache, by its store path listed in `golang.bitrise.yml`. Nix is available on all Bitrise stacks. Locally, [install Nix](https://nixos.org/download) to get the same version as CI; the installed version is kept in `/nix/store` between runs.
+
+Without Nix, or for a version that has no store path listed, the bundle falls back to a `golangci-lint` already on `PATH`, and warns if its version differs from the pinned one.
+
+To support a new golangci-lint version, add its store paths to `golang.bitrise.yml`. Get them from a nixpkgs commit that has that version, for each system (`aarch64-darwin`, `x86_64-darwin`, `x86_64-linux`, `aarch64-linux`):
+
+```sh
+nix --extra-experimental-features 'nix-command flakes' eval --raw \
+  "github:NixOS/nixpkgs/<nixpkgs commit>#legacyPackages.<system>.golangci-lint.outPath"
+```

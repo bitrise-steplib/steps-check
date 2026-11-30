@@ -9,11 +9,6 @@ step_bundles:
     inputs:
     - golangci_lint_version: error-not-set
     steps:
-    - bundle::download-file:
-        title: Download golangci-lint install script
-        inputs:
-        - url: https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh
-        - output_env_var: GOLANGCI_LINT_INSTALL_SCRIPT
     # Work around the limitation that included workflows can't access files from the repo (only bitrise.ymls can be included)
     - bundle::download-file:
         title: Download golangci-lint config file
@@ -34,9 +29,68 @@ step_bundles:
               exit 1
             fi
 
-            sh "$GOLANGCI_LINT_INSTALL_SCRIPT" -b $(go env GOPATH)/bin v$golangci_lint_version
+            # golangci-lint is installed from the Nix binary cache by its store path. This skips evaluating nixpkgs
+            # (~2s instead of ~2min on a fresh machine), and the installed version is kept in /nix/store between runs.
+            # To add a new version, run for each system (aarch64-darwin, x86_64-darwin, x86_64-linux, aarch64-linux):
+            #   nix --extra-experimental-features 'nix-command flakes' eval --raw \
+            #     "github:NixOS/nixpkgs/<nixpkgs commit with that version>#legacyPackages.<system>.golangci-lint.outPath"
+            case "$(uname -s)/$(uname -m)" in
+              Darwin/arm64) nix_system=aarch64-darwin ;;
+              Darwin/x86_64) nix_system=x86_64-darwin ;;
+              Linux/x86_64) nix_system=x86_64-linux ;;
+              Linux/aarch64 | Linux/arm64) nix_system=aarch64-linux ;;
+              *) nix_system=unknown ;;
+            esac
+            store_path=""
+            case "${golangci_lint_version}/${nix_system}" in
+              # nixpkgs 9aa1957a97793db1ac0df0b9f6a9d1da286a24f9 (nixos-26.05)
+              2.15.0/aarch64-darwin) store_path=/nix/store/dqhzhqziabr0md9qk3kjqzaairmag7px-golangci-lint-2.15.0 ;;
+              2.15.0/x86_64-darwin) store_path=/nix/store/8cjmhwlsl0141wf0h817gjjxanibwx19-golangci-lint-2.15.0 ;;
+              2.15.0/x86_64-linux) store_path=/nix/store/rzz78acxj18kh66ljy5y2mdijainggm5-golangci-lint-2.15.0 ;;
+              2.15.0/aarch64-linux) store_path=/nix/store/zq1fwcjarc12ymagrl0gmdnhgdkda8wn-golangci-lint-2.15.0 ;;
+            esac
+
+            # 1. Nix (pinned store path), 2. golangci-lint on PATH if it is exactly the pinned version, 3. fail
+            golangci_lint=""
+            if [[ -z "$store_path" ]]; then
+              nix_problem="no Nix store path for golangci-lint ${golangci_lint_version} on ${nix_system}"
+            elif ! command -v nix-store > /dev/null; then
+              nix_problem="Nix is not installed"
+            else
+              # The GC root keeps the installed version from being garbage collected
+              gc_root="${XDG_CACHE_HOME:-$HOME/.cache}/steps-check/golangci-lint-${golangci_lint_version}"
+              mkdir -p "$(dirname "$gc_root")"
+              if nix-store --realise "$store_path" --add-root "$gc_root" > /dev/null; then
+                golangci_lint="${store_path}/bin/golangci-lint"
+              else
+                nix_problem="failed to fetch ${store_path} with Nix"
+              fi
+            fi
+
+            if [[ -z "$golangci_lint" ]]; then
+              echo "Warning: ${nix_problem}, looking for golangci-lint ${golangci_lint_version} on PATH"
+              # "go install" builds print the version with a "v" prefix
+              version_pattern="version v?${golangci_lint_version//./\\.} "
+              path_lint=$(command -v golangci-lint || true)
+              if [[ -n "$path_lint" ]] && "$path_lint" version 2>/dev/null | grep -Eq "$version_pattern"; then
+                golangci_lint="$path_lint"
+              else
+                if [[ -n "$path_lint" ]]; then
+                  echo "Error: ${path_lint} is not golangci-lint ${golangci_lint_version}: $("$path_lint" version 2>&1 | head -n 1)"
+                else
+                  echo "Error: golangci-lint ${golangci_lint_version} is not on PATH"
+                fi
+                if [[ -z "$store_path" ]]; then
+                  echo "Add the Nix store path of golangci-lint ${golangci_lint_version} to golang.bitrise.yml in steps-check, or install golangci-lint ${golangci_lint_version}."
+                else
+                  echo "Install Nix (https://nixos.org/download), or install golangci-lint ${golangci_lint_version}."
+                fi
+                exit 1
+              fi
+            fi
+            "$golangci_lint" version
             set -x
-            golangci-lint run --timeout 5m --color always --config $GOLANGCI_LINT_CONFIG_FILE
+            "$golangci_lint" run --timeout 5m --color always --config "$GOLANGCI_LINT_CONFIG_FILE"
   go-test:
     steps:
     - script@1:
