@@ -35,7 +35,8 @@ step_bundles:
             fi
 
             filename=$(basename "$url")
-            destination="${TMPDIR%/}/bitrise-downloads/$url_hash/$filename"
+            tmp_dir="${TMPDIR:-/tmp}" # TMPDIR is not set on Linux stacks
+            destination="${tmp_dir%/}/bitrise-downloads/$url_hash/$filename"
 
             if [[ -f "$destination" ]]; then
               success "cached"
