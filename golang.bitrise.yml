@@ -50,11 +50,6 @@ step_bundles:
               2.15.0/aarch64-linux) store_path=/nix/store/zq1fwcjarc12ymagrl0gmdnhgdkda8wn-golangci-lint-2.15.0 ;;
             esac
 
-            # Nix's shell init doesn't always reach the PATH of script steps (seen on Linux stacks)
-            if ! command -v nix-store > /dev/null && [[ -f /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]]; then
-              . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
-            fi
-
             golangci_lint=""
             if [[ -n "$store_path" ]] && command -v nix-store > /dev/null; then
               # The GC root keeps the installed version from being garbage collected
